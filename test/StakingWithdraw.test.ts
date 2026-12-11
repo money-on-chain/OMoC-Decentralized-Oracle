@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import { network } from 'hardhat';
+import { encodeFunctionData } from 'viem';
 import {
     initCoinpair,
     initContracts,
@@ -57,6 +58,15 @@ describe('Staking-withdraw', function () {
         }
 
         contracts = await initContracts(deployer, accounts[governorOwnerIndex], 20n, ORACLE_STAKE);
+        const setMaxChanger = await deployer.deploy('MockCallChange', [
+            contracts.oracleMgr.address,
+            encodeFunctionData({
+                abi: contracts.oracleMgr.abi,
+                functionName: 'setMaxEligibleOracles',
+                args: [BigInt(NUM_ORACLES)],
+            }),
+        ]);
+        await contracts.governor.execute(setMaxChanger);
         coinPairPrice = await initCoinpair(
             deployer,
             COINPAIR_NAME,

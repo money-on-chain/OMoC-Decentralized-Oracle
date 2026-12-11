@@ -20,6 +20,10 @@ abstract contract RoundManager is CoinPairPriceStorage {
     using SubscribedOraclesLib for SubscribedOraclesLib.SubscribedOracles;
     using SafeMath for uint256;
 
+    // Minimum number of blocks an oracle added mid-round must wait before withdrawing below
+    // minCPSubscriptionStake without a queued replacement (~1 day at ~30s/block on Rootstock).
+    uint256 public constant MIN_JOIN_LOCK_BLOCKS = 2880;
+
     struct RoundConfig {
         uint256 maxOraclesPerRound;
         uint256 maxSubscribedOraclesPerRound;
@@ -103,6 +107,7 @@ abstract contract RoundManager is CoinPairPriceStorage {
         // If the round is not full, then add
         if (!roundInfo.isFull() && !roundInfo.isSelected(oracleOwnerAddr)) {
             roundInfo.addOracleToRound(oracleOwnerAddr);
+            joinedAtBlock[oracleOwnerAddr] = block.number;
         }
     }
 
@@ -154,13 +159,25 @@ abstract contract RoundManager is CoinPairPriceStorage {
             roundInfo.selectedOracles
         );
         if (ownerStake < minCPSubscriptionStake || otherStake > ownerStake) {
+            if (ownerStake < minCPSubscriptionStake && addr == address(0)) {
+                uint256 joinedBlock = joinedAtBlock[oracleOwnerAddr];
+                require(
+                    joinedBlock == 0 ||
+                        block.number >= joinedBlock.add(MIN_JOIN_LOCK_BLOCKS) ||
+                        roundInfo.isReadyToSwitch() ||
+                        roundInfo.length() < getMinOraclesPerRound(),
+                    "Cannot withdraw below minimum stake before join lock expires"
+                );
+            }
             // The oracleOwnerAddr has lost his place in current round.
             // Any points accumulated so far are forfeited: removeOracleFromRound deletes them
             // and does not adjust totalPoints, so the corresponding token share stays in the
             // contract and is distributed in the next round among the remaining oracles.
             roundInfo.removeOracleFromRound(oracleOwnerAddr);
+            delete joinedAtBlock[oracleOwnerAddr];
             if (addr != address(0)) {
                 roundInfo.addOracleToRound(addr);
+                joinedAtBlock[addr] = block.number;
             }
         }
         // If not enough stake, unsubscribe directly (loses accumulated points for this round)
@@ -229,6 +246,7 @@ abstract contract RoundManager is CoinPairPriceStorage {
         );
         for (uint256 i = 0; i < selected.length && !roundInfo.isFull(); i++) {
             roundInfo.addOracleToRound(selected[i]);
+            delete joinedAtBlock[selected[i]];
         }
         emit NewRound(
             msg.sender,
@@ -373,6 +391,29 @@ abstract contract RoundManager is CoinPairPriceStorage {
         uint256 _maxMissedSigRounds
     ) external onlyAuthorizedChanger {
         maxMissedSigRounds = _maxMissedSigRounds;
+    }
+
+    /// @notice Updates the maximum number of oracles that can be subscribed to this coin pair.
+    /// @dev Only governance authorized changers can update this value.
+    /// @param _maxSubscribedOraclesPerRound New maximum number of subscribed oracles (must be > 0).
+    function setMaxSubscribedOraclesPerRound(
+        uint256 _maxSubscribedOraclesPerRound
+    ) external onlyAuthorizedChanger {
+        require(
+            _maxSubscribedOraclesPerRound > 0,
+            "The maximum subscribed oracles per round must be >0"
+        );
+        maxSubscribedOraclesPerRound = _maxSubscribedOraclesPerRound;
+    }
+
+    /// @notice Updates the maximum number of oracles selected to participate in each round.
+    /// @dev Only governance authorized changers can update this value.
+    /// @param _maxOraclesPerRound New maximum number of selected oracles per round (must be > 0).
+    function setMaxOraclesPerRound(
+        uint256 _maxOraclesPerRound
+    ) external onlyAuthorizedChanger {
+        require(_maxOraclesPerRound > 0, "The maximum oracles per round must be >0");
+        roundInfo.maxOraclesPerRound = _maxOraclesPerRound;
     }
 
     // ----------------------------------------------------------------------------------------------------------------
