@@ -211,6 +211,33 @@ describe('OracleManager & RoundManager - subscription limits and setters', funct
 
         expect(await coinPair.read.getMaxSubscribedOraclesPerRound()).to.eq(4n);
         expect(await coinPair.read.maxOraclesPerRound()).to.eq(3n);
+
+        // CoinPairPrice local minOraclesPerRound override (0 restores Registry fallback)
+        const registryMin = await coinPair.read.getMinOraclesPerRound();
+        await viem.assertions.revertWith(
+            coinPair.write.setMinOraclesPerRound([5n], { account: accounts[1].account! }),
+            'not_authorized_changer',
+        );
+        await execGovernedCall(
+            contracts,
+            coinPair.address,
+            encodeFunctionData({
+                abi: coinPair.abi,
+                functionName: 'setMinOraclesPerRound',
+                args: [5n],
+            }),
+        );
+        expect(await coinPair.read.getMinOraclesPerRound()).to.eq(5n);
+        await execGovernedCall(
+            contracts,
+            coinPair.address,
+            encodeFunctionData({
+                abi: coinPair.abi,
+                functionName: 'setMinOraclesPerRound',
+                args: [0n],
+            }),
+        );
+        expect(await coinPair.read.getMinOraclesPerRound()).to.eq(registryMin);
     });
 
     it('enforces min stake and global top-N eviction even when all top-N oracles are in an active round', async () => {

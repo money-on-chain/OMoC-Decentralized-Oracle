@@ -29,6 +29,21 @@ contract CoinPairPrice is RoundManager, IPriceProvider, IPriceProviderRegisterEn
     );
     event ForcedPriceQueryModeSet(address indexed setter, PriceQueryMode mode);
 
+    uint256 private minOraclesPerRound; // Optional override to bypass registry-driven minimum oracle quorum.
+
+    function getMinOraclesPerRound() public view override returns (uint256) {
+        if (minOraclesPerRound != 0) {
+            return minOraclesPerRound;
+        }
+        return super.getMinOraclesPerRound();
+    }
+
+    /// @notice Sets the minimum number of oracles required to publish prices.
+    /// @param _minOraclesPerRound Minimum oracles per round. If 0, falls back to the Registry value.
+    function setMinOraclesPerRound(uint256 _minOraclesPerRound) external onlyAuthorizedChanger {
+        minOraclesPerRound = _minOraclesPerRound;
+    }
+
     constructor() public initializer {
         // Avoid leaving the implementation contract uninitialized.
     }
@@ -160,27 +175,19 @@ contract CoinPairPrice is RoundManager, IPriceProvider, IPriceProviderRegisterEn
         bytes32[] calldata _sigR,
         bytes32[] calldata _sigS
     ) external {
-        address ownerAddr = oracleManager.getOracleOwner(msg.sender);
-        require(_coinpair == coinPair, "Coin pair - contract mismatch");
-        require(_price > 0, "Price must be positive and non-zero");
-        require(block.timestamp <= _expiration, "Signature expired");
-        require(roundInfo.number > 0, "Round not open");
-        require(roundInfo.isSelected(ownerAddr), "Voter oracle is not part of this round");
-        require(
-            roundInfo.length() >= getMinOraclesPerRound(),
-            "Minimum selected oracles required not reached"
-        );
-        require(msg.sender == _votedOracle, "Your address does not match the voted oracle");
-        require(
-            _version == PUBLISH_MESSAGE_VERSION_WITH_EXPIRATION,
-            "This contract accepts only V4 format"
-        );
+        // Fail stale competing publications before performing any other validation.
+        // _validateExecutionWithExpiration repeats this check to preserve its internal invariant.
         require(
             _blockNumber == lastPublicationBlock,
             "Blocknumber does not match the last publication block"
         );
+        address ownerAddr = oracleManager.getOracleOwner(msg.sender);
+        require(_coinpair == coinPair, "Coin pair - contract mismatch");
+        require(_price > 0, "Price must be positive and non-zero");
+        require(block.timestamp <= _expiration, "Signature expired");
 
-        bytes32 messageHash = keccak256(abi.encodePacked(
+        bytes32[2] memory messageHashes;
+        messageHashes[0] = keccak256(abi.encodePacked(
             "\x19Ethereum Signed Message:\n180",
             _version,
             _coinpair,
@@ -189,7 +196,7 @@ contract CoinPairPrice is RoundManager, IPriceProvider, IPriceProviderRegisterEn
             _blockNumber,
             _expiration
         ));
-        bytes32 legacyMessageHash = keccak256(abi.encodePacked(
+        messageHashes[1] = keccak256(abi.encodePacked(
             "\x19Ethereum Signed Message:\n148",
             PUBLISH_MESSAGE_VERSION,
             _coinpair,
@@ -199,11 +206,14 @@ contract CoinPairPrice is RoundManager, IPriceProvider, IPriceProviderRegisterEn
         ));
 
         _validateExecutionWithExpiration(
+            ownerAddr,
+            _version,
+            _votedOracle,
+            _blockNumber,
             _sigV,
             _sigR,
             _sigS,
-            messageHash,
-            legacyMessageHash
+            messageHashes
         );
         _publish(_price);
         roundInfo.addPoints(ownerAddr, 1);

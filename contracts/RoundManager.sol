@@ -514,10 +514,12 @@ abstract contract RoundManager is CoinPairPriceStorage {
         bytes32[] calldata _sigS,
         bytes32 _messageHash
     ) internal {
-        require(roundInfo.number > 0, "Round not open");
+        uint256 roundNumber = roundInfo.number;
+        require(roundNumber > 0, "Round not open");
         require(roundInfo.isSelected(_ownerAddr), "Voter oracle is not part of this round");
+        uint256 selectedCount = roundInfo.length();
         require(
-            roundInfo.length() >= getMinOraclesPerRound(),
+            selectedCount >= getMinOraclesPerRound(),
             "Minimum selected oracles required not reached"
         );
         require(msg.sender == _votedOracle, "Your address does not match the voted oracle");
@@ -533,64 +535,95 @@ abstract contract RoundManager is CoinPairPriceStorage {
             "Inconsistent signature count"
         );
 
+        OracleManager localOracleManager = oracleManager;
         uint256 validSigs = 0;
         address lastAddr = address(0);
         for (uint256 i = 0; i < _sigS.length; i++) {
             address rec = _recoverSigner(_sigV[i], _sigR[i], _sigS[i], _messageHash);
-            address ownerRec = oracleManager.getOracleOwner(rec);
+            address ownerRec = localOracleManager.getOracleOwner(rec);
             if (roundInfo.isSelected(ownerRec)) {
                 validSigs += 1;
-                // Reset here so signer activity is reflected even in rounds where auto-unsubscribe
-                // accounting is skipped (for example, when disabled or constrained by min subscribed floor).
-                missedSignatureRoundsByOracle[ownerRec] = 0;
-                lastSignedRoundByOracle[ownerRec] = roundInfo.number;
+                _recordSignerActivity(ownerRec, roundNumber);
             }
             require(lastAddr < rec, "Signatures are not unique or not ordered by address");
             lastAddr = rec;
         }
 
         require(
-            validSigs > roundInfo.length() / 2,
+            validSigs > selectedCount / 2,
             "Valid signatures count must exceed 50% of active oracles"
         );
     }
 
     /// @notice Validates a V4 execution accepting both V4 and legacy V3 signatures.
     /// @dev Each signature is checked against V4 first, then against V3 if needed.
+    /// @param _messageHashes [0] = V4 message hash with expiration, [1] = legacy V3 message hash.
     function _validateExecutionWithExpiration(
+        address _ownerAddr,
+        uint256 _version,
+        address _votedOracle,
+        uint256 _blockNumber,
         uint8[] calldata _sigV,
         bytes32[] calldata _sigR,
         bytes32[] calldata _sigS,
-        bytes32 _messageHash,
-        bytes32 _legacyMessageHash
+        bytes32[2] memory _messageHashes
     ) internal {
+        uint256 roundNumber = roundInfo.number;
+        require(roundNumber > 0, "Round not open");
+        require(roundInfo.isSelected(_ownerAddr), "Voter oracle is not part of this round");
+        uint256 selectedCount = roundInfo.length();
+        require(
+            selectedCount >= getMinOraclesPerRound(),
+            "Minimum selected oracles required not reached"
+        );
+        require(msg.sender == _votedOracle, "Your address does not match the voted oracle");
+        require(
+            _version == PUBLISH_MESSAGE_VERSION_WITH_EXPIRATION,
+            "This contract accepts only V4 format"
+        );
+        require(
+            _blockNumber == lastPublicationBlock,
+            "Blocknumber does not match the last publication block"
+        );
+
         require(
             _sigS.length == _sigR.length && _sigR.length == _sigV.length,
             "Inconsistent signature count"
         );
 
+        OracleManager localOracleManager = oracleManager;
         uint256 validSigs = 0;
         address lastAddr = address(0);
         for (uint256 i = 0; i < _sigS.length; i++) {
-            address rec = _recoverSigner(_sigV[i], _sigR[i], _sigS[i], _messageHash);
-            address ownerRec = oracleManager.getOracleOwner(rec);
+            address rec = _recoverSigner(_sigV[i], _sigR[i], _sigS[i], _messageHashes[0]);
+            address ownerRec = localOracleManager.getOracleOwner(rec);
             if (!roundInfo.isSelected(ownerRec)) {
-                rec = _recoverSigner(_sigV[i], _sigR[i], _sigS[i], _legacyMessageHash);
-                ownerRec = oracleManager.getOracleOwner(rec);
+                rec = _recoverSigner(_sigV[i], _sigR[i], _sigS[i], _messageHashes[1]);
+                ownerRec = localOracleManager.getOracleOwner(rec);
+                if (!roundInfo.isSelected(ownerRec)) {
+                    continue;
+                }
             }
-            if (roundInfo.isSelected(ownerRec)) {
-                validSigs += 1;
-                missedSignatureRoundsByOracle[ownerRec] = 0;
-                lastSignedRoundByOracle[ownerRec] = roundInfo.number;
-                require(lastAddr < rec, "Signatures are not unique or not ordered by address");
-                lastAddr = rec;
-            }
+            validSigs += 1;
+            _recordSignerActivity(ownerRec, roundNumber);
+            require(lastAddr < rec, "Signatures are not unique or not ordered by address");
+            lastAddr = rec;
         }
 
         require(
-            validSigs > roundInfo.length() / 2,
+            validSigs > selectedCount / 2,
             "Valid signatures count must exceed 50% of active oracles"
         );
+    }
+
+    /// @dev Records signer activity once per round to avoid redundant SSTOREs on subsequent publications.
+    function _recordSignerActivity(address ownerRec, uint256 roundNumber) private {
+        if (lastSignedRoundByOracle[ownerRec] != roundNumber) {
+            lastSignedRoundByOracle[ownerRec] = roundNumber;
+            if (missedSignatureRoundsByOracle[ownerRec] != 0) {
+                missedSignatureRoundsByOracle[ownerRec] = 0;
+            }
+        }
     }
 
     /// @notice Updates missed-signature counters for the closing round and auto-unsubscribes inactive oracles.
