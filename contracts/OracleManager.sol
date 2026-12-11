@@ -15,11 +15,16 @@ import {OracleManagerStorage} from "./OracleManagerStorage.sol";
 contract OracleManager is OracleManagerStorage, IOracleManager {
     using SafeMath for uint256;
 
+    uint256 public constant REGISTRATION_GRACE_PERIOD = 1 days;
+    uint256 public constant DEFAULT_MAX_ELIGIBLE_ORACLES = 20;
+
     event OracleRegistered(address caller, address addr, string internetName);
     event OracleStakeAdded(address caller, address addr, uint256 stake);
     event OracleSubscribed(address caller, bytes32 coinpair);
     event OracleUnsubscribed(address caller, bytes32 coinpair);
     event OracleRemoved(address caller);
+    event OracleEligibleAdded(address indexed ownerAddr);
+    event OracleEvicted(address indexed ownerAddr);
 
     // -------------------------------------------------------------------------------------------------------------
     //
@@ -52,6 +57,7 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
         stakingContract = _stakingContract;
 
         minCPSubscriptionStake = _minCPSubscriptionStake;
+        maxEligibleOracles = DEFAULT_MAX_ELIGIBLE_ORACLES;
         for (uint256 i = 0; i < _wlist.length; i++) {
             iterableWhitelistData._addToWhitelist(_wlist[i]);
         }
@@ -120,7 +126,45 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
         registeredOracles._clearRegisteredOwner(oracleAddr);
     }
 
-    /// @notice Registers an oracle in the system.
+    /// @notice Sets the minimum stake required to subscribe to a coin pair (and to register when maxRegisteredOracles > 0).
+    /// @param _minCPSubscriptionStake New minimum stake amount (must be > 0).
+    function setMinCPSubscriptionStake(
+        uint256 _minCPSubscriptionStake
+    ) external onlyAuthorizedChanger {
+        require(
+            _minCPSubscriptionStake > 0,
+            "The minimum coin pair subscription stake amount cannot be zero"
+        );
+        minCPSubscriptionStake = _minCPSubscriptionStake;
+    }
+
+    /// @notice Sets the maximum number of eligible oracles allowed globally.
+    /// @param _maxEligibleOracles Maximum number of eligible oracles (must be > 0).
+    function setMaxEligibleOracles(
+        uint256 _maxEligibleOracles
+    ) external onlyAuthorizedChanger {
+        require(_maxEligibleOracles > 0, "The maximum eligible oracles must be >0");
+        maxEligibleOracles = _maxEligibleOracles;
+    }
+
+    /// @notice Sets the initial or updated list of eligible oracles (must already be registered).
+    /// @param _oracles List of registered oracle owner addresses to set as eligible.
+    function setEligibleOracles(
+        address[] calldata _oracles
+    ) external onlyAuthorizedChanger {
+        require(
+            _oracles.length <= maxEligibleOracles,
+            "Eligible oracles exceed maxEligibleOracles"
+        );
+        eligibleOracles.clear();
+        for (uint256 i = 0; i < _oracles.length; i++) {
+            address owner = _oracles[i];
+            require(_isOwnerRegistered(owner), "Oracle not registered");
+            eligibleOracles.add(owner);
+        }
+    }
+
+    /// @notice Registers an oracle in the system (or re-enters an evicted oracle into eligibleOracles).
     /// @param ownerAddr Address of the Oracle's owner.
     /// @param oracleAddr Address of the Oracle to register.
     /// @param internetName Public Internet name of this Oracle.
@@ -129,7 +173,18 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
         address oracleAddr,
         string calldata internetName
     ) external override onlyWhitelisted(iterableWhitelistData) {
-        registeredOracles._registerOracle(ownerAddr, oracleAddr, internetName);
+        require(ownerAddr != address(0), "Owner address cannot be 0x0");
+        require(oracleAddr != address(0), "Oracle address cannot be 0x0");
+        require(!eligibleOracles.contains(ownerAddr), "Owner already registered");
+
+        address currentOwnerOfOracle = registeredOracles._getOwner(oracleAddr);
+        require(
+            currentOwnerOfOracle == address(0) || currentOwnerOfOracle == ownerAddr,
+            "Oracle already registered"
+        );
+
+        _enterEligibleOracles(ownerAddr);
+        registeredOracles._upsertOracle(ownerAddr, oracleAddr, internetName);
         emit OracleRegistered(ownerAddr, oracleAddr, internetName);
     }
 
@@ -175,6 +230,7 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
         bytes32 coinPair
     ) external override authorizedChangerOrWhitelisted {
         require(_isOwnerRegistered(ownerAddr), "Oracle not registered");
+        require(eligibleOracles.contains(ownerAddr), "Oracle not eligible");
 
         CoinPairPrice ctAddr = _getCoinPairAddress(coinPair);
         ctAddr.subscribe(ownerAddr);
@@ -254,6 +310,8 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
         _unsubscribeAll(ownerAddr);
         require(_canRemoveOracle(ownerAddr), "Not ready to remove");
         registeredOracles._removeOracle(ownerAddr);
+        eligibleOracles.remove(ownerAddr);
+        delete registeredAt[ownerAddr];
         emit OracleRemoved(ownerAddr);
     }
 
@@ -351,6 +409,139 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
     // Public variable
     function getMinCPSubscriptionStake() external view override returns (uint256) {
         return minCPSubscriptionStake;
+    }
+
+    /// @notice Returns the maximum number of eligible oracles allowed globally.
+    function getMaxEligibleOracles() external view returns (uint256) {
+        return maxEligibleOracles;
+    }
+
+    /// @notice Returns true if an oracle owner is in the eligibleOracles set.
+    function isEligibleOracle(address ownerAddr) external view returns (bool) {
+        return eligibleOracles.contains(ownerAddr);
+    }
+
+    /// @notice Returns the number of oracles currently in eligibleOracles.
+    function getEligibleOraclesLen() external view returns (uint256) {
+        return eligibleOracles.length();
+    }
+
+    /// @notice Returns the eligible oracle owner address at a given index.
+    function getEligibleOracleAtIndex(uint256 idx) external view returns (address) {
+        return eligibleOracles.at(idx);
+    }
+
+    /// @notice Returns all oracle owner addresses currently in eligibleOracles.
+    function getEligibleOracles() external view returns (address[] memory) {
+        return eligibleOracles.asArray();
+    }
+
+    /// @notice Returns the minimum stake among currently eligible oracles (0 if eligibleOracles is empty).
+    function getMinEligibleOracleStake() external view returns (uint256) {
+        uint256 len = eligibleOracles.length();
+        if (len == 0) {
+            return 0;
+        }
+        uint256 minStake = uint256(-1);
+        for (uint256 i = 0; i < len; i++) {
+            uint256 ownerStake = getStake(eligibleOracles.at(i));
+            if (ownerStake < minStake) {
+                minStake = ownerStake;
+            }
+        }
+        return minStake;
+    }
+
+    /// @notice Returns the timestamp when an oracle owner entered eligibleOracles (0 for legacy registrations).
+    function getRegisteredAt(address ownerAddr) external view returns (uint256) {
+        return registeredAt[ownerAddr];
+    }
+
+    /// @dev Returns true if an oracle owner is currently subscribed to at least one registered coin pair.
+    function _isSubscribedToAny(address ownerAddr) private view returns (bool) {
+        uint256 coinPairCount = coinPairRegisterData._getCoinPairCount();
+        for (uint256 i = 0; i < coinPairCount; i++) {
+            CoinPairPrice cp = _getCoinPairAddress(coinPairRegisterData._getCoinPairAtIndex(i));
+            if (cp.isSubscribed(ownerAddr)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// @dev Selects the best eviction candidate among eligibleOracles (always bounded by maxEligibleOracles).
+    ///      Priority 1: lowest-staked eligible oracle not subscribed to any coin pair whose registration grace period has elapsed
+    ///                  (can be evicted regardless of stake).
+    ///      Priority 2: lowest-staked eligible oracle that is subscribed or still within its registration grace period
+    ///                  (requires new registrant to have strictly higher stake).
+    function _findEvictionCandidate()
+        private
+        view
+        returns (address candidate, uint256 candidateStake, bool isIdleUnsubscribed)
+    {
+        uint256 minIdleStake = uint256(-1);
+        address minIdleOwner = address(0);
+        uint256 minActiveStake = uint256(-1);
+        address minActiveOwner = address(0);
+
+        uint256 len = eligibleOracles.length();
+        for (uint256 i = 0; i < len; i++) {
+            address owner = eligibleOracles.at(i);
+            uint256 ownerStake = getStake(owner);
+            // solhint-disable-next-line not-rely-on-time
+            bool graceElapsed = block.timestamp >= registeredAt[owner].add(REGISTRATION_GRACE_PERIOD);
+            if (graceElapsed && !_isSubscribedToAny(owner)) {
+                if (ownerStake < minIdleStake) {
+                    minIdleStake = ownerStake;
+                    minIdleOwner = owner;
+                }
+            } else {
+                if (ownerStake < minActiveStake) {
+                    minActiveStake = ownerStake;
+                    minActiveOwner = owner;
+                }
+            }
+        }
+
+        if (minIdleOwner != address(0)) {
+            return (minIdleOwner, minIdleStake, true);
+        }
+        return (minActiveOwner, minActiveStake, false);
+    }
+
+    /// @dev Enters an oracle owner into eligibleOracles, evicting the best candidate if full.
+    function _enterEligibleOracles(address ownerAddr) private {
+        require(!eligibleOracles.contains(ownerAddr), "Oracle already eligible");
+
+        uint256 ownerStake = getStake(ownerAddr);
+        if (eligibleOracles.length() >= maxEligibleOracles) {
+            (
+                address victim,
+                uint256 victimStake,
+                bool victimIdleUnsubscribed
+            ) = _findEvictionCandidate();
+            require(
+                victim != address(0) &&
+                    (ownerStake > victimStake ||
+                        (victimIdleUnsubscribed && ownerStake >= minCPSubscriptionStake)),
+                "Not enough stake to register"
+            );
+            _evictOracle(victim);
+        }
+
+        eligibleOracles.add(ownerAddr);
+        // solhint-disable-next-line not-rely-on-time
+        registeredAt[ownerAddr] = block.timestamp;
+        emit OracleEligibleAdded(ownerAddr);
+    }
+
+    /// @dev Removes an evicted oracle from eligibleOracles and unsubscribes it from all coin pairs.
+    ///      Its identity remains in registeredOracles so any active round completes uninterrupted.
+    function _evictOracle(address ownerAddr) private {
+        eligibleOracles.remove(ownerAddr);
+        _unsubscribeAll(ownerAddr);
+        delete registeredAt[ownerAddr];
+        emit OracleEvicted(ownerAddr);
     }
 
     /// @notice Returns true if an oracle satisfies conditions to be removed from system.

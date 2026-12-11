@@ -63,6 +63,25 @@ library IterableOraclesLib {
     }
 
     /**
+     * @dev Registers a new oracle or updates the oracle address and url if the owner is already registered.
+     */
+    function _upsertOracle(
+        IterableOraclesData storage self,
+        address owner,
+        address oracle,
+        string memory url
+    ) internal {
+        if (!_isOwnerRegistered(self, owner)) {
+            _registerOracle(self, owner, oracle, url);
+            return;
+        }
+        if (_getOracleAddress(self, owner) != oracle) {
+            _setOracleAddress(self, owner, oracle);
+        }
+        _setName(self, owner, url);
+    }
+
+    /**
      * @dev Remove oracle
      */
     function _removeOracle(IterableOraclesData storage self, address owner) internal {
