@@ -82,13 +82,17 @@ contract CoinPairPriceStorage is Initializable, Governed, IIterableWhitelist {
     // Whitelist of addresses allowed to change the forced price query mode.
     IterableWhitelistLib.IterableWhitelistData internal priceQueryModeWhitelistData;
 
+    // Block number recorded when an oracle owner was added to the running round.
+    // Used to prevent subscribe-and-withdraw quorum toggling.
+    mapping(address => uint256) internal joinedAtBlock;
+
     // Empty internal constructor, to prevent people from mistakenly deploying
     // an instance of this contract, which should be used via inheritance.
     // solhint-disable-next-line no-empty-blocks
     constructor() internal {}
 
     // Reserved storage space to allow for layout changes in the future.
-    uint256[44] private ______gap;
+    uint256[43] private ______gap;
 
     /**
       @notice Modifier that protects the function
