@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import { network } from 'hardhat';
+import { encodeFunctionData } from 'viem';
 import { encodeCoinPair, initCoinpair, initContracts, mineUntilNextRound } from '../src/helpers.js';
 import {
     Deployer,
@@ -65,6 +66,15 @@ describe('CoinPairPrice Subscribe', function () {
             10n,
             MIN_SUBSCRIPTION_STAKE,
         );
+        const setMaxChanger = await deployer.deploy('MockCallChange', [
+            contracts.oracleMgr.address,
+            encodeFunctionData({
+                abi: contracts.oracleMgr.abi,
+                functionName: 'setMaxEligibleOracles',
+                args: [BigInt(ORACLE_QUANTITY)],
+            }),
+        ]);
+        await contracts.governor.execute(setMaxChanger);
         const coinPairPrice = await initCoinpair(
             deployer,
             COINPAIR_NAME,
