@@ -17,6 +17,8 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
 
     uint256 public constant REGISTRATION_GRACE_PERIOD = 1 days;
     uint256 public constant DEFAULT_MAX_ELIGIBLE_ORACLES = 20;
+    uint256 public constant MAX_ORACLE_ADDRESS_CHANGES = 3;
+    uint256 public constant ORACLE_ADDRESS_CHANGE_WINDOW = 30 days;
 
     event OracleRegistered(address caller, address addr, string internetName);
     event OracleStakeAdded(address caller, address addr, uint256 stake);
@@ -183,6 +185,13 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
             "Oracle already registered"
         );
 
+        if (
+            _isOwnerRegistered(ownerAddr) &&
+            registeredOracles._getOracleAddress(ownerAddr) != oracleAddr
+        ) {
+            _recordOracleAddressChange(ownerAddr);
+        }
+
         _enterEligibleOracles(ownerAddr);
         registeredOracles._upsertOracle(ownerAddr, oracleAddr, internetName);
         emit OracleRegistered(ownerAddr, oracleAddr, internetName);
@@ -281,6 +290,9 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
         address oracleAddr
     ) external override authorizedChangerOrWhitelisted {
         require(_isOwnerRegistered(ownerAddr), "Oracle not registered");
+        if (!governor.isAuthorizedChanger(msg.sender)) {
+            _recordOracleAddressChange(ownerAddr);
+        }
         registeredOracles._setOracleAddress(ownerAddr, oracleAddr);
     }
 
@@ -455,6 +467,34 @@ contract OracleManager is OracleManagerStorage, IOracleManager {
     /// @notice Returns the timestamp when an oracle owner entered eligibleOracles (0 for legacy registrations).
     function getRegisteredAt(address ownerAddr) external view returns (uint256) {
         return registeredAt[ownerAddr];
+    }
+
+    /// @notice Returns the current oracle address change window start timestamp and change count for an owner.
+    function getOracleAddressChangeInfo(
+        address ownerAddr
+    ) external view returns (uint256 windowStart, uint256 count) {
+        AddressChangeWindow storage window = oracleAddressChanges[ownerAddr];
+        return (uint256(window.windowStart), uint256(window.count));
+    }
+
+    /// @dev Enforces the maximum number of oracle address changes per window for a given owner.
+    function _recordOracleAddressChange(address ownerAddr) private {
+        AddressChangeWindow storage window = oracleAddressChanges[ownerAddr];
+        // solhint-disable-next-line not-rely-on-time
+        uint256 currentTime = block.timestamp;
+        if (
+            window.windowStart == 0 ||
+            currentTime >= uint256(window.windowStart).add(ORACLE_ADDRESS_CHANGE_WINDOW)
+        ) {
+            window.windowStart = uint128(currentTime);
+            window.count = 1;
+        } else {
+            require(
+                uint256(window.count) < MAX_ORACLE_ADDRESS_CHANGES,
+                "Oracle address change limit reached"
+            );
+            window.count = uint128(uint256(window.count).add(1));
+        }
     }
 
     /// @dev Returns true if an oracle owner is currently subscribed to at least one registered coin pair.

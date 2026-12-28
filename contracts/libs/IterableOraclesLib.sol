@@ -123,6 +123,7 @@ library IterableOraclesLib {
         address oracleAddr
     ) internal {
         require(_isOwnerRegistered(self, owner), "Oracle owner is not registered");
+        require(oracleAddr != address(0), "Oracle address cannot be 0x0");
         require(!_isOracleRegistered(self, oracleAddr), "Oracle already registered");
         require(owner != address(0), "Owner address cannot be 0x0");
         uint256 valueIndex = self._indexes[owner];

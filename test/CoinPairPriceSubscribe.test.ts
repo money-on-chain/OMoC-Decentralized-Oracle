@@ -242,6 +242,9 @@ describe('CoinPairPrice Subscribe', function () {
                 await contracts.staking.read.getBalance([oracleList[idx1].owner.account!.address]),
             ).to.equal(0n);
 
+            const minJoinLockBlocks = await coinPairPrice.read.MIN_JOIN_LOCK_BLOCKS();
+            await networkHelpers.mine(Number(minJoinLockBlocks), { interval: 1 });
+
             await contracts.staking.write.withdraw([oracleList[idx2].stake], {
                 account: oracleList[idx2].owner.account!,
             });
