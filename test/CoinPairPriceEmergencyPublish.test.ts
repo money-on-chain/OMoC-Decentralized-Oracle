@@ -4,7 +4,7 @@ import { network } from 'hardhat';
 import { initCoinpair, initContracts, publishPrice } from '../src/helpers.js';
 import { getEvents } from 'ts-test-helpers';
 import { assertSameAddress, Deployer, NetworkHelpers, Viem, WalletClients } from 'ts-test-helpers';
-import { hexToBigInt } from 'viem';
+import { encodeFunctionData, hexToBigInt } from 'viem';
 
 describe('CoinPairPrice Emergency Publish', function () {
     let deployer: Deployer;
@@ -182,5 +182,77 @@ describe('CoinPairPrice Emergency Publish', function () {
         assert.notDeepEqual(previous, post);
         expect(post[1]).to.equal(true);
         expect(hexToBigInt(post[0])).to.equal(1460n);
+    });
+
+    it('Should allow governance to add and remove emergency publishers and block unauthorized callers', async function () {
+        const { contracts, coinPairPrice } = await buildFixture();
+        const initialPublisher = accounts[emergencyPublisher].account!.address;
+        const secondPublisher = accounts[6].account!.address;
+
+        expect(await coinPairPrice.read.isEmergencyPublishWhitelisted([initialPublisher])).to.equal(
+            true,
+        );
+        expect(await coinPairPrice.read.isEmergencyPublishWhitelisted([secondPublisher])).to.equal(
+            false,
+        );
+
+        await viem.assertions.revertWith(
+            coinPairPrice.write.addEmergencyPublishWhitelist([secondPublisher], {
+                account: accounts[1].account!,
+            }),
+            'not_authorized_changer',
+        );
+        await viem.assertions.revertWith(
+            coinPairPrice.write.removeEmergencyPublishWhitelist([initialPublisher], {
+                account: accounts[1].account!,
+            }),
+            'not_authorized_changer',
+        );
+
+        const addCallData = encodeFunctionData({
+            abi: coinPairPrice.abi,
+            functionName: 'addEmergencyPublishWhitelist',
+            args: [secondPublisher],
+        });
+        const addChanger = await deployer.deploy('MockCallChange', [
+            coinPairPrice.address,
+            addCallData,
+        ]);
+        await contracts.governor.execute(addChanger);
+
+        expect(await coinPairPrice.read.isEmergencyPublishWhitelisted([secondPublisher])).to.equal(
+            true,
+        );
+        expect(await coinPairPrice.read.getEmergencyPublishWhitelistLen()).to.equal(2n);
+
+        const removeCallData = encodeFunctionData({
+            abi: coinPairPrice.abi,
+            functionName: 'removeEmergencyPublishWhitelist',
+            args: [initialPublisher],
+        });
+        const removeChanger = await deployer.deploy('MockCallChange', [
+            coinPairPrice.address,
+            removeCallData,
+        ]);
+        await contracts.governor.execute(removeChanger);
+
+        expect(await coinPairPrice.read.isEmergencyPublishWhitelisted([initialPublisher])).to.equal(
+            false,
+        );
+        expect(await coinPairPrice.read.getEmergencyPublishWhitelistLen()).to.equal(1n);
+
+        await networkHelpers.mine(Number(emergencyPublishingPeriodInBlocks));
+        await viem.assertions.revertWith(
+            coinPairPrice.write.emergencyPublish([1460n], {
+                account: accounts[emergencyPublisher].account!,
+            }),
+            'Address is not whitelisted',
+        );
+
+        await coinPairPrice.write.emergencyPublish([1500n], {
+            account: accounts[6].account!,
+        });
+        const post = await coinPairPrice.read.peek();
+        expect(hexToBigInt(post[0])).to.equal(1500n);
     });
 });
