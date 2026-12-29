@@ -349,6 +349,33 @@ contract CoinPairPrice is RoundManager, IPriceProvider, IPriceProviderRegisterEn
         return emergencyPublishWhitelistData._getWhiteListAtIndex(_idx);
     }
 
+    /// @notice Add an address to the list allowed to emergency publish.
+    /// @param _account Address to whitelist.
+    function addEmergencyPublishWhitelist(address _account)
+        external
+        onlyAuthorizedChanger
+    {
+        emergencyPublishWhitelistData._addToWhitelist(_account);
+    }
+
+    /// @notice Remove an address from the list allowed to emergency publish.
+    /// @param _account Address to remove from whitelist.
+    function removeEmergencyPublishWhitelist(address _account)
+        external
+        onlyAuthorizedChanger
+    {
+        emergencyPublishWhitelistData._removeFromWhitelist(_account);
+    }
+
+    /// @notice Check if an address is allowed to emergency publish.
+    function isEmergencyPublishWhitelisted(address _account)
+        external
+        view
+        returns (bool)
+    {
+        return emergencyPublishWhitelistData._isWhitelisted(_account);
+    }
+
     // Legacy function compatible with old MOC Oracle.
     // returns a tuple (uint256, bool) that corresponds
     // to the price and if it is not expired.
