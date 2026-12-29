@@ -39,9 +39,17 @@ contract OracleManagerStorage is Initializable, Governed, IIterableWhitelist {
     // Set of oracles currently eligible to subscribe to coin pairs (strictly bounded by maxEligibleOracles)
     AddressSetLib.AddressSet internal eligibleOracles;
 
+    struct AddressChangeWindow {
+        uint128 windowStart;
+        uint128 count;
+    }
+
     // Timestamp when each oracle owner entered eligibleOracles.
     // Used to grant a grace period before an unsubscribed oracle can be evicted by a lower-stake registrant.
     mapping(address => uint256) internal registeredAt;
+
+    // Tracks oracle address rotation counts per 30-day window.
+    mapping(address => AddressChangeWindow) internal oracleAddressChanges;
 
     // Empty internal constructor, to prevent people from mistakenly deploying
     // an instance of this contract, which should be used via inheritance.
@@ -49,7 +57,7 @@ contract OracleManagerStorage is Initializable, Governed, IIterableWhitelist {
     constructor() internal {}
 
     // Reserved storage space to allow for layout changes in the future.
-    uint256[46] private ______gap;
+    uint256[45] private ______gap;
 
     /**
     @notice Modifier that protects the function

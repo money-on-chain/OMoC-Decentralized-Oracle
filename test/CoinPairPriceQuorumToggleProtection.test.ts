@@ -31,7 +31,7 @@ describe('CoinPairPrice - quorum toggle withdrawal protection', function () {
     const MAX_SUBSCRIBED_ORACLES_PER_ROUND = 20n;
     const ROUND_LOCK_PERIOD_SECS = 30n * 24n * 60n * 60n; // 30 days
     const HONEST_ORACLES_COUNT = 9;
-    const JOIN_LOCK_ERROR = 'Cannot withdraw below minimum stake before join lock expires';
+    const JOIN_LOCK_ERROR = 'Cannot leave current round before join lock expires';
 
     let deployer: Deployer;
     let networkHelpers: NetworkHelpers;
@@ -233,23 +233,73 @@ describe('CoinPairPrice - quorum toggle withdrawal protection', function () {
         });
         expect((await coinPairPrice.read.getRoundInfo())[4].length).to.equal(10);
 
-        // attacker1 can exit because attacker2 replaces it (10 -> 10)
-        await contracts.staking.write.withdraw([101n], {
-            account: attacker1.owner.account!,
-        });
-        expect((await coinPairPrice.read.getRoundInfo())[4].length).to.equal(10);
-        expect(
-            await coinPairPrice.read.isOracleInCurrentRound([attacker2.owner.account!.address]),
-        ).to.equal(true);
-
-        // attacker2 cannot exit without replacement before its own join lock expires
+        // attacker1 cannot exit mid-round even with attacker2 queued as a replacement
         await viem.assertions.revertWith(
             contracts.staking.write.withdraw([101n], {
-                account: attacker2.owner.account!,
+                account: attacker1.owner.account!,
             }),
             JOIN_LOCK_ERROR,
         );
         expect((await coinPairPrice.read.getRoundInfo())[4].length).to.equal(10);
+        expect(
+            await coinPairPrice.read.isOracleInCurrentRound([attacker1.owner.account!.address]),
+        ).to.equal(true);
+    });
+
+    it('blocks dust-withdrawal ping-pong swaps between two accounts in a full round', async function () {
+        const { contracts, coinPairPrice } = await buildActiveRound(HONEST_ORACLES_COUNT);
+
+        // Attacker A joins and is selected via switchRound (full 10/10 round)
+        const attackerA = await setupOracle(
+            contracts,
+            OWNER_START_INDEX + 12,
+            OWNER_START_INDEX + 32,
+            'ATTACKER-A',
+            MIN_SUBSCRIPTION_STAKE + 1000n,
+        );
+        await contracts.staking.write.subscribeToCoinPair([COINPAIR], {
+            account: attackerA.owner.account!,
+        });
+        await mineUntilNextRound(networkHelpers, viem, coinPairPrice);
+        await coinPairPrice.write.switchRound();
+        expect((await coinPairPrice.read.getRoundInfo())[4].length).to.equal(10);
+
+        // Attacker B subscribes as unselected oracle with slightly lower stake than A
+        const attackerB = await setupOracle(
+            contracts,
+            OWNER_START_INDEX + 13,
+            OWNER_START_INDEX + 33,
+            'ATTACKER-B',
+            MIN_SUBSCRIPTION_STAKE + 999n,
+        );
+        await contracts.staking.write.subscribeToCoinPair([COINPAIR], {
+            account: attackerB.owner.account!,
+        });
+        expect(
+            await coinPairPrice.read.isOracleInCurrentRound([attackerB.owner.account!.address]),
+        ).to.equal(false);
+
+        // First swap: A (selected at switchRound, joinedBlock == 0) withdraws 2 wei -> B replaces A
+        await contracts.staking.write.withdraw([2n], {
+            account: attackerA.owner.account!,
+        });
+        expect(
+            await coinPairPrice.read.isOracleInCurrentRound([attackerA.owner.account!.address]),
+        ).to.equal(false);
+        expect(
+            await coinPairPrice.read.isOracleInCurrentRound([attackerB.owner.account!.address]),
+        ).to.equal(true);
+
+        // Second swap (ping-pong back to A): B entered mid-round and is locked for MIN_JOIN_LOCK_BLOCKS
+        await viem.assertions.revertWith(
+            contracts.staking.write.withdraw([2n], {
+                account: attackerB.owner.account!,
+            }),
+            JOIN_LOCK_ERROR,
+        );
+        expect(
+            await coinPairPrice.read.isOracleInCurrentRound([attackerB.owner.account!.address]),
+        ).to.equal(true);
     });
 
     it('allows withdrawing excess stake above minimum before join lock expires', async function () {

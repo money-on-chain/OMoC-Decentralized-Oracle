@@ -20,8 +20,8 @@ abstract contract RoundManager is CoinPairPriceStorage {
     using SubscribedOraclesLib for SubscribedOraclesLib.SubscribedOracles;
     using SafeMath for uint256;
 
-    // Minimum number of blocks an oracle added mid-round must wait before withdrawing below
-    // minCPSubscriptionStake without a queued replacement (~1 day at ~30s/block on Rootstock).
+    // Minimum number of blocks an oracle added mid-round must wait before leaving the current
+    // round via withdraw (~1 day at ~30s/block on Rootstock).
     uint256 public constant MIN_JOIN_LOCK_BLOCKS = 2880;
 
     struct RoundConfig {
@@ -159,16 +159,14 @@ abstract contract RoundManager is CoinPairPriceStorage {
             roundInfo.selectedOracles
         );
         if (ownerStake < minCPSubscriptionStake || otherStake > ownerStake) {
-            if (ownerStake < minCPSubscriptionStake && addr == address(0)) {
-                uint256 joinedBlock = joinedAtBlock[oracleOwnerAddr];
-                require(
-                    joinedBlock == 0 ||
-                        block.number >= joinedBlock.add(MIN_JOIN_LOCK_BLOCKS) ||
-                        roundInfo.isReadyToSwitch() ||
-                        roundInfo.length() < getMinOraclesPerRound(),
-                    "Cannot withdraw below minimum stake before join lock expires"
-                );
-            }
+            uint256 joinedBlock = joinedAtBlock[oracleOwnerAddr];
+            require(
+                joinedBlock == 0 ||
+                    block.number >= joinedBlock.add(MIN_JOIN_LOCK_BLOCKS) ||
+                    roundInfo.isReadyToSwitch() ||
+                    roundInfo.length() < getMinOraclesPerRound(),
+                "Cannot leave current round before join lock expires"
+            );
             // The oracleOwnerAddr has lost his place in current round.
             // Any points accumulated so far are forfeited: removeOracleFromRound deletes them
             // and does not adjust totalPoints, so the corresponding token share stays in the
